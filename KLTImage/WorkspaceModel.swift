@@ -1,8 +1,43 @@
 import AppKit
+import Darwin
 import Foundation
 import KLTCore
 import Observation
 import UniformTypeIdentifiers
+
+/// Keep the coordinated source open for change detection through the decode.
+/// Unlink before writing any pixels so even a crash leaves no named photograph.
+private func decodeMacImage(
+    at url: URL, decode: @Sendable (Data) throws -> DecodedImage
+) async throws -> DecodedImage {
+    guard url.isFileURL else { throw ImagePipelineError.unreadableImage }
+    let stop = BatchStop()
+    return try await withTaskCancellationHandler {
+        try stop.check()
+        return try BatchIO.coordinateRead(url, stop: stop) { source in
+            try stop.check()
+            let snapshot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("KLT-\(UUID().uuidString).tmp")
+            let output = open(snapshot.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard output >= 0 else {
+                throw BatchFailure.item("Temporary storage is unavailable. Free space and try again.")
+            }
+            defer { close(output) }
+            guard unlink(snapshot.path) == 0 else {
+                throw BatchFailure.item("The temporary image could not be removed.")
+            }
+            return try BatchIO.withStableCopy(source, to: output, limit: BatchLimits.current.sourceBytes, stop: stop) { count in
+                // ImageIO needs random access. Map the private file without a second
+                // full encoded buffer or a mapping of the mutable original.
+                guard count > 0, let bytes = mmap(nil, count, PROT_READ, MAP_PRIVATE, output, 0),
+                      bytes != MAP_FAILED else { throw ImagePipelineError.unreadableImage }
+                return try decode(Data(bytesNoCopy: bytes, count: count, deallocator: .unmap))
+            }
+        }
+    } onCancel: {
+        stop.stop("Image import canceled.")
+    }
+}
 
 enum ComparisonMode: String, CaseIterable, Identifiable {
     case original = "Original"
@@ -221,7 +256,7 @@ final class WorkspaceModel {
 
     init(
         methodLibrary: MethodLibraryModel = MethodLibraryModel(),
-        decodeImage: @escaping @Sendable (Data) throws -> DecodedImage = ImagePipeline.decode,
+        decodeImage: @escaping @Sendable (Data) throws -> DecodedImage = { try ImagePipeline.decode($0) },
         calculateImage: @escaping @Sendable (
             DecodedImage,
             CalculatedAnalysisRequest,
@@ -401,9 +436,7 @@ final class WorkspaceModel {
                 if accessedSecurityScope { url.stopAccessingSecurityScopedResource() }
             }
             do {
-                let data = try Data(contentsOf: url, options: [.mappedIfSafe])
-                try Task.checkCancellation()
-                let decoded = try decodeImage(data)
+                let decoded = try await decodeMacImage(at: url, decode: decodeImage)
                 try Task.checkCancellation()
                 await self?.acceptDecodedImage(
                     decoded,
@@ -834,7 +867,7 @@ final class WorkspaceModel {
                 if accessedSecurityScope { url.stopAccessingSecurityScopedResource() }
             }
             do {
-                let data = try ImagePipeline.encodedData(for: result.value.image, format: format)
+                let data = try ImagePipeline.encodedData(for: result.value, format: format)
                 try Task.checkCancellation()
                 try data.write(to: url, options: .atomic)
                 try Task.checkCancellation()

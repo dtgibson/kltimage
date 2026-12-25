@@ -48,7 +48,10 @@ struct ContentView: View {
     }
 
     private var header: some View {
-        ZStack {
+        HStack(spacing: 8) {
+            // Reserve the traffic-light inset. Let the title shift left when the
+            // trailing actions need more than half of the minimum-width window.
+            Spacer(minLength: 62)
             VStack(spacing: 2) {
                 Text("KLT Image")
                     .font(.plexSans(15, weight: .semibold))
@@ -63,10 +66,9 @@ struct ContentView: View {
                         .foregroundStyle(KLTColor.inkMuted)
                 }
             }
-            .padding(.horizontal, 260)
+            .frame(width: 260)
 
             HStack(spacing: 8) {
-                Spacer()
                 if model.isBusy {
                     Button("Cancel", action: model.cancelCurrentOperation)
                         .buttonStyle(SecondaryActionButtonStyle())
@@ -103,40 +105,39 @@ struct ContentView: View {
                 .accessibilityIdentifier("export-result-button")
                 .accessibilityHint("Exports only the current full-resolution result without the sample overlay")
             }
-            .padding(.trailing, 16)
-            .padding(.leading, 78)
+            .fixedSize()
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
+        .padding(.horizontal, 16)
         .frame(height: 58)
         .background(KLTColor.surface.opacity(0.96))
         .overlay(alignment: .bottom) { Divider().overlay(KLTColor.line) }
     }
 
     private var comparisonToolbar: some View {
-        ZStack {
-            HStack {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 7, height: 7)
-                    Text(model.statusLabel.uppercased())
-                        .font(.plexMono(10, weight: .semibold))
-                        .tracking(0.8)
-                        .foregroundStyle(KLTColor.inkMuted)
-                    Text(model.executionModeText)
-                        .font(.plexMono(9, weight: .semibold))
-                        .foregroundStyle(KLTColor.accentPressed)
-                    Text(model.methodText)
-                        .font(.plexSans(12, weight: .semibold))
-                        .foregroundStyle(KLTColor.ink)
-                        .lineLimit(1)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Status: \(model.statusLabel). Requested method: \(model.methodText).")
-                .accessibilityIdentifier("analysis-status")
-
-                Spacer()
-                zoomControls
+        HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 7, height: 7)
+                Text(model.statusLabel.uppercased())
+                    .font(.plexMono(10, weight: .semibold))
+                    .tracking(0.8)
+                    .foregroundStyle(KLTColor.inkMuted)
+                    .layoutPriority(2)
+                Text(model.executionModeText)
+                    .font(.plexMono(9, weight: .semibold))
+                    .foregroundStyle(KLTColor.accentPressed)
+                    .layoutPriority(1)
+                Text(model.methodText)
+                    .font(.plexSans(12, weight: .semibold))
+                    .foregroundStyle(KLTColor.ink)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Status: \(model.statusLabel). Requested method: \(model.methodText).")
+            .accessibilityIdentifier("analysis-status")
+            .lineLimit(1)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             Picker("Image view", selection: $model.comparisonMode) {
                 ForEach(ComparisonMode.allCases) { mode in
@@ -161,6 +162,9 @@ struct ContentView: View {
             .disabled(!model.canChangePresentation)
             .accessibilityIdentifier("image-view-picker")
             .accessibilityHint("Chooses Original, Side-by-Side, Slider, or Processed display without recalculating")
+
+            zoomControls
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.horizontal, 16)
         .frame(height: 48)
@@ -169,34 +173,37 @@ struct ContentView: View {
     }
 
     private var zoomControls: some View {
-        HStack(spacing: 4) {
-            Button(action: animatedZoomOut) {
-                Image(systemName: "minus.magnifyingglass").frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Zoom out")
-            .accessibilityIdentifier("zoom-out-button")
-            .keyboardShortcut("-", modifiers: .command)
+        let percent = Int((model.zoom * 100).rounded())
+        return ZoomControlGroup { divider in
+            HStack(spacing: 0) {
+                Button(action: animatedZoomOut) {
+                    Image(systemName: "minus.magnifyingglass").frame(width: 32, height: 32)
+                }
+                .accessibilityLabel("Zoom out")
+                .accessibilityIdentifier("zoom-out-button")
+                .keyboardShortcut("-", modifiers: .command)
 
-            Button(action: animatedReset) {
-                Text("\(Int((model.zoom * 100).rounded()))%")
-                    .font(.plexMono(10))
-                    .frame(width: 48)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Fit synchronized images")
-            .accessibilityIdentifier("zoom-reset-button")
-            .accessibilityValue("\(Int((model.zoom * 100).rounded())) percent")
+                Button(action: animatedReset) {
+                    HStack(spacing: 6) {
+                        Text("Fit")
+                        ZoomPercentage(percent: percent).font(.plexMono(11))
+                    }
+                    .frame(width: 76, height: 32)
+                    .overlay(alignment: .leading) { ZoomDivider(color: divider, height: 16) }
+                    .overlay(alignment: .trailing) { ZoomDivider(color: divider, height: 16) }
+                }
+                .accessibilityLabel("Fit synchronized images")
+                .accessibilityIdentifier("zoom-reset-button")
+                .accessibilityValue("\(percent) percent")
 
-            Button(action: animatedZoomIn) {
-                Image(systemName: "plus.magnifyingglass").frame(width: 24, height: 24)
+                Button(action: animatedZoomIn) {
+                    Image(systemName: "plus.magnifyingglass").frame(width: 32, height: 32)
+                }
+                .accessibilityLabel("Zoom in")
+                .accessibilityIdentifier("zoom-in-button")
+                .keyboardShortcut("+", modifiers: .command)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Zoom in")
-            .accessibilityIdentifier("zoom-in-button")
-            .keyboardShortcut("+", modifiers: .command)
         }
-        .foregroundStyle(model.source == nil ? KLTColor.inkMuted : KLTColor.ink)
         .disabled(model.source == nil)
     }
 

@@ -302,6 +302,19 @@ final class ImagePipelineTests: XCTestCase {
         }
     }
 
+    func testUnsupportedImageContentIsRejectedEvenWithASupportedExtension() throws {
+        let gif = try fixtureData(width: 6, height: 4, type: .gif)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        try gif.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertThrowsError(try ImagePipeline.decode(at: url)) {
+            XCTAssertEqual($0 as? ImagePipelineError, .unreadableImage)
+        }
+        XCTAssertThrowsError(try ImagePipeline.decode(gif)) {
+            XCTAssertEqual($0 as? ImagePipelineError, .unreadableImage)
+        }
+    }
+
     func testFullFrameProcessingLimitAllowsExactlySixtyFourMegapixels() throws {
         XCTAssertEqual(ImageProcessingLimits.maximumPixelCount, 64_000_000)
         XCTAssertEqual(
@@ -473,7 +486,7 @@ final class ImagePipelineTests: XCTestCase {
         let enhanced = try ImagePipeline.enhance(ImagePipeline.decode(sourceData))
 
         for format in [ImageExportFormat.png, .tiff] {
-            let encoded = try ImagePipeline.encodedData(for: enhanced.image, format: format)
+            let encoded = try ImagePipeline.encodedData(for: enhanced, format: format)
             let decoded = try ImagePipeline.decode(encoded)
             XCTAssertEqual(decoded.width, 7)
             XCTAssertEqual(decoded.height, 5)
@@ -481,15 +494,28 @@ final class ImagePipelineTests: XCTestCase {
         }
     }
 
-    func testJPEGExportRetainsDimensions() throws {
-        let sourceData = try fixtureData(width: 9, height: 6, type: .png, includesAlpha: true)
-        let enhanced = try ImagePipeline.enhance(ImagePipeline.decode(sourceData))
-        let encoded = try ImagePipeline.encodedData(for: enhanced.image, format: .jpeg)
-        let decoded = try ImagePipeline.decode(encoded)
-
-        XCTAssertEqual(decoded.width, 9)
-        XCTAssertEqual(decoded.height, 6)
-        XCTAssertFalse(decoded.hasAlpha)
+    func testJPEGExportRetainsDimensionsAndMatchesWhiteComposite() throws {
+        for alpha in [false, true] {
+            let bytes = try fixtureData(width: 19, height: 16, type: .png, includesAlpha: alpha)
+            let source = try ImagePipeline.decode(bytes)
+            XCTAssertEqual(source.hasAlpha, alpha)
+            let enhanced = try ImagePipeline.enhance(source)
+            let recipe = try TransformRecipeFactory.capture(decodedSource: source, displayFilename: "field.png", enhancement: enhanced)
+            for result in [enhanced, try ImagePipeline.replay(source, recipe: recipe)] {
+                let expected = try ImagePipeline.encodedData(for: result.image, format: .jpeg, jpegQuality: 0.81)
+                let encoded = try ImagePipeline.encodedData(for: result, format: .jpeg, jpegQuality: 0.81)
+                XCTAssertEqual(encoded, expected)
+                var streamed = Data()
+                _ = try ImagePipeline.encode(result, format: .jpeg, jpegQuality: 0.81, maximumBytes: expected.count) {
+                    streamed.append(contentsOf: $0)
+                }
+                XCTAssertEqual(streamed, expected)
+                let decoded = try ImagePipeline.decode(encoded)
+                XCTAssertEqual(decoded.width, 19)
+                XCTAssertEqual(decoded.height, 16)
+                XCTAssertFalse(decoded.hasAlpha)
+            }
+        }
     }
 
     func testRepeatedPipelineProcessingIsByteDeterministic() throws {

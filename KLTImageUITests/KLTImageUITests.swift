@@ -193,6 +193,16 @@ final class KLTImageUITests: XCTestCase {
         XCTAssertTrue(app.buttons["method-details-button"].exists)
         XCTAssertTrue(app.buttons["zoom-in-button"].isEnabled)
         XCTAssertTrue(app.buttons["zoom-out-button"].isEnabled)
+        let fit = app.buttons["zoom-reset-button"]
+        XCTAssertEqual(fit.label, "Fit synchronized images")
+        for _ in 0..<7 { app.buttons["zoom-in-button"].click() }
+        XCTAssertEqual(fit.value as? String, "477 percent")
+        app.typeKey("0", modifierFlags: .command)
+        XCTAssertEqual(fit.value as? String, "100 percent")
+        app.typeKey("-", modifierFlags: .command)
+        XCTAssertEqual(fit.value as? String, "80 percent")
+        fit.click()
+        XCTAssertEqual(fit.value as? String, "100 percent")
         let imageViewPicker = accessibleElement(in: app, identifier: "image-view-picker")
         XCTAssertTrue(imageViewPicker.radioButtons["Original"].exists)
         XCTAssertTrue(imageViewPicker.radioButtons["Side-by-Side"].exists)

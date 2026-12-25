@@ -1,4 +1,6 @@
+#if os(macOS)
 import CoreText
+#endif
 import SwiftUI
 
 enum KLTColor {
@@ -53,6 +55,7 @@ extension Font {
     }
 }
 
+#if os(macOS)
 enum FontCatalog {
     static func registerBundledFonts() {
         guard let resources = Bundle.main.resourceURL else { return }
@@ -68,6 +71,8 @@ enum FontCatalog {
         }
     }
 }
+
+#endif
 
 struct PrimaryActionButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
@@ -108,5 +113,89 @@ struct SecondaryActionButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(KLTColor.divider.opacity(isEnabled ? 1 : 0.5), lineWidth: 1)
             )
+    }
+}
+
+/// One material behind the group. Individual buttons retain their own focus,
+/// hit area and press feedback, including when the group switches to opaque.
+struct ZoomControlGroup<Content: View>: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @ViewBuilder let content: (Color) -> Content
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        Group {
+            if #available(macOS 26, iOS 26, *), !reduceTransparency, contrast != .increased {
+                controls(divider: KLTColor.divider)
+                    .glassEffect(.regular, in: shape)
+            } else {
+                controls(divider: KLTColor.inkMuted)
+                    .background(KLTColor.surfaceRaised, in: shape)
+                    .overlay {
+                        shape.strokeBorder(KLTColor.ink, lineWidth: 1.5)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+            }
+        }
+        .environment(\.colorScheme, .light)
+    }
+
+    private func controls(divider: Color) -> some View {
+        content(divider)
+            .foregroundStyle(KLTColor.inkStrong)
+            .font(.plexSans(12, weight: .semibold))
+            .buttonStyle(ZoomButtonStyle())
+    }
+}
+
+struct ZoomPercentage: View {
+    let percent: Int
+
+    var body: some View {
+        ZStack {
+            Text(verbatim: "1000%").hidden().accessibilityHidden(true)
+            Text(verbatim: "\(percent)%")
+                .accessibilityLabel("Zoom \(percent) percent")
+        }
+        .fixedSize()
+    }
+}
+
+struct ZoomDivider: View {
+    let color: Color
+    let height: CGFloat
+
+    var body: some View {
+        Rectangle().fill(color).frame(width: 1, height: height)
+            .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+private struct ZoomButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .modifier(ZoomFeedback(pressed: configuration.isPressed))
+    }
+}
+
+private struct ZoomFeedback: ViewModifier {
+    let pressed: Bool
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let strength = enabled ? (pressed ? 0.16 : (hovering ? 0.11 : 0)) : 0
+        content
+            .foregroundStyle(enabled ? KLTColor.inkStrong : KLTColor.inkMuted)
+            .background {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(KLTColor.navy.opacity(strength))
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: strength)
+            }
+            .onHover { hovering = $0 }
     }
 }

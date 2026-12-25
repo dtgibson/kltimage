@@ -1,0 +1,29 @@
+KLT Image
+Copyright 2026 David Gibson
+
+This source release remains free software under the GNU Affero General
+Public License, version 3, as published by the Free Software Foundation.
+You may use, modify and redistribute these AGPLv3 copies under that license.
+Existing AGPLv3 grants are not withdrawn.
+
+The AGPLv3 software is distributed WITHOUT ANY WARRANTY, including the
+implied warranties of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+A complete copy of the license is provided in LICENSE.
+
+The official App Store build is distributed with an additional permission
+from its copyright holder. The exact limited grant is preserved in
+KLTImageIOS/Resources/OFFICIAL-APP-STORE-PERMISSION.txt. It applies only to
+the holder's portions of the official App Store application, requires
+matching public AGPLv3 Corresponding Source, and neither relicenses
+third-party material nor extends to other distribution channels.
+
+IBM Plex Sans and IBM Plex Mono remain under the SIL Open Font License 1.1;
+their original notices and complete license texts accompany the font files.
+
+Version 1.1.3 build 9, 2026-12-24, groups Zoom and Fit controls and reduces
+memory use when saving opaque images as JPEGs. This source also includes
+checks on the Mac for image files that change while opening.
+For support, email developer@dtgibson.com.
+
+Corresponding Source for this version
+https://github.com/dtgibson/kltimage/releases/tag/ios-1.1.3-build-9

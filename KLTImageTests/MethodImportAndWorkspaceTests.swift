@@ -197,6 +197,31 @@ final class MethodImportAndWorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    func testMacImportRejectsAnOversizedEncodedFileBeforeDecoding() async throws {
+        let (directory, storeURL) = try temporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("oversized.tiff")
+        try Data().write(to: url)
+        let file = try FileHandle(forWritingTo: url)
+        try file.truncate(atOffset: UInt64(BatchLimits.current.sourceBytes) + 1)
+        try file.close()
+        let model = WorkspaceModel(
+            methodLibrary: MethodLibraryModel(store: MethodLibraryStore(url: storeURL)),
+            decodeImage: { _ in
+                XCTFail("The encoded-size check should precede ImageIO")
+                throw ImagePipelineError.unreadableImage
+            }
+        )
+        model.openImage(at: url)
+        await waitUntil {
+            if case .failed = model.phase { return true }
+            return false
+        }
+        guard case let .failed(message) = model.phase else { return XCTFail() }
+        XCTAssertTrue(message.contains("1 GiB"))
+    }
+
+    @MainActor
     func testSupersededApplyDecodeCannotReplaceTheNewerAcceptedSourceOrRecipe() async throws {
         let (directory, storeURL) = try temporaryStoreURL()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -341,6 +366,29 @@ final class MethodImportAndWorkspaceTests: XCTestCase {
         XCTAssertEqual(model.pan, CGSize(width: -9, height: 14))
         gate.releaseBlockedDecode()
         try? await Task.sleep(for: .milliseconds(30))
+
+        // A valid replacement changed after the counted copy must still roll back.
+        // Cover same-length edits as well as a different file at the selected path.
+        for atomic in [false, true] {
+            gate.blockNextDecode()
+            model.openImage(at: replacementURL)
+            XCTAssertEqual(gate.waitUntilBlocked(), .success)
+            let bytes = try Data(contentsOf: replacementURL)
+            try bytes.write(to: replacementURL, options: atomic ? .atomic : [])
+            gate.releaseBlockedDecode()
+            await waitUntil { model.phase == .ready && model.exportNoticeIsError }
+            XCTAssertTrue(model.exportNotice?.contains("source changed") == true)
+            XCTAssertEqual(model.sourceName, priorURL.lastPathComponent)
+            XCTAssertEqual(model.source?.analysisSourceFingerprint, priorFingerprint)
+            XCTAssertEqual(model.currentAnalysisRecord?.id, priorRecordID)
+            XCTAssertTrue(model.canExport)
+        }
+
+        let link = directory.appendingPathComponent("link.png")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: replacementURL)
+        model.openImage(at: link)
+        await waitUntil { model.phase == .ready && model.exportNoticeIsError }
+        XCTAssertEqual(model.currentAnalysisRecord?.id, priorRecordID)
 
         model.openImage(at: invalidURL)
         await waitUntil { model.phase == .ready && model.exportNoticeIsError }
@@ -653,6 +701,63 @@ final class MethodImportAndWorkspaceTests: XCTestCase {
         }
         XCTAssertTrue(model.canExport)
         XCTAssertNotEqual(model.currentAnalysisRecord?.id, staleCapture.id)
+    }
+
+    @MainActor
+    func testMinimumWidthComparisonToolbarKeepsZoomControlsClearOfPicker() async throws {
+        let (directory, storeURL) = try temporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("minimum.png")
+        try fixtureImageData(width: 32, height: 24).write(to: url)
+        let model = WorkspaceModel(methodLibrary: MethodLibraryModel(store: MethodLibraryStore(url: storeURL)))
+        model.openImage(at: url)
+        await waitUntil { model.phase == .ready }
+        model.useWorkingSpace(try userSpace(), name: String(repeating: "Long method ", count: 5))
+        await waitUntil { model.phase == .ready }
+        model.zoom = 10
+
+        let bounds = NSRect(x: 0, y: 0, width: 900, height: 620)
+        for (reduce, contrast) in [(false, ColorSchemeContrast.standard), (true, .standard), (false, .increased)] {
+            // Test-only environment values exercise both fallback triggers without changing system settings.
+            let view = ContentView(model: model)
+                .environment(\.dynamicTypeSize, .accessibility5)
+                .environment(\._accessibilityReduceTransparency, reduce)
+                .environment(\._colorSchemeContrast, contrast)
+            let host = NSHostingView(rootView: view)
+            let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.contentView = host
+            host.frame = bounds
+            window.orderBack(nil)
+            defer { window.orderOut(nil) }
+            try await Task.sleep(for: .milliseconds(100))
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            XCTAssertEqual(host.bounds, bounds)
+
+            // Dispatch only to this test window. The approved button centers in the
+            // 48 pt bar are 58 + 24 pt below the top of the content view.
+            func click(_ x: CGFloat) throws {
+                let point = host.convert(NSPoint(x: x, y: 82), to: nil)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let event = try XCTUnwrap(NSEvent.mouseEvent(
+                        with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                    ))
+                    window.sendEvent(event)
+                }
+            }
+            try click(760)
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(model.zoom, 8)
+            try click(808)
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(model.zoom, 1)
+            try click(868)
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(model.zoom, 1.25)
+            model.zoom = 10
+        }
     }
 
     @MainActor

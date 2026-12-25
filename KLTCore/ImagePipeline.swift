@@ -36,8 +36,12 @@ public struct EnhancedImage: @unchecked Sendable {
     public let replayDiagnostics: ReplayDiagnostics?
 
     let rgba8Premultiplied: Data
+    // Calculation, identity and replay preserve the decoded alpha bytes.
+    // Only the pipeline can pair this evidence with its rendered image.
+    fileprivate let hasAlpha: Bool
 
-    init(
+    fileprivate init(
+        source: DecodedImage,
         image: CGImage,
         analysis: StretchAnalysis,
         descriptor: AnalysisDescriptor,
@@ -46,6 +50,7 @@ public struct EnhancedImage: @unchecked Sendable {
         replayDiagnostics: ReplayDiagnostics? = nil,
         rgba8Premultiplied: Data
     ) {
+        self.hasAlpha = source.hasAlpha
         self.image = image
         self.analysis = analysis
         self.descriptor = descriptor
@@ -193,7 +198,10 @@ public enum ImagePipeline {
     private static func decode(
         _ source: CGImageSource, maximumPixelCount: Int
     ) throws -> DecodedImage {
-        guard CGImageSourceGetCount(source) > 0 else {
+        guard let identifier = CGImageSourceGetType(source) as String?,
+              let type = UTType(identifier),
+              [UTType.jpeg, .png, .tiff, .heic].contains(where: { type.conforms(to: $0) }),
+              CGImageSourceGetCount(source) > 0 else {
             throw ImagePipelineError.unreadableImage
         }
 
@@ -267,7 +275,7 @@ public enum ImagePipeline {
         return DecodedImage(
             width: width,
             height: height,
-            sourceTypeIdentifier: CGImageSourceGetType(source) as String?,
+            sourceTypeIdentifier: identifier,
             hasAlpha: hasAlpha,
             originalImage: originalImage,
             analysisSourceFingerprint: fingerprint,
@@ -308,6 +316,7 @@ public enum ImagePipeline {
         let plan = try DecorrelationStretch.makePlan(accumulator: accumulator)
         if plan.isDegenerate {
             return EnhancedImage(
+                source: source,
                 image: source.originalImage,
                 analysis: analysis(for: plan, outputMapping: .limitedVariationIdentity),
                 descriptor: descriptor(
@@ -384,6 +393,7 @@ public enum ImagePipeline {
         }
 
         return EnhancedImage(
+            source: source,
             image: image,
             analysis: analysis(
                 for: plan,
@@ -466,6 +476,7 @@ public enum ImagePipeline {
                 )
             }
             return EnhancedImage(
+                source: source,
                 image: source.originalImage,
                 analysis: analysis(for: plan, outputMapping: .limitedVariationIdentity),
                 descriptor: descriptor(
@@ -514,6 +525,7 @@ public enum ImagePipeline {
             ? "Limited variation: \(plan.stableComponentCount) of 3 components are stable."
             : nil
         return EnhancedImage(
+            source: source,
             image: image,
             analysis: analysis(for: plan, outputMapping: outputMapping),
             descriptor: resultDescriptor,
@@ -593,6 +605,7 @@ public enum ImagePipeline {
                 )
             }
             return EnhancedImage(
+                source: source,
                 image: source.originalImage,
                 analysis: analysis(for: plan, outputMapping: .limitedVariationIdentity),
                 descriptor: descriptor(
@@ -661,6 +674,7 @@ public enum ImagePipeline {
             outputMapping = .labD65ToSRGB
         }
         return EnhancedImage(
+            source: source,
             image: image,
             analysis: analysis(for: plan, outputMapping: outputMapping),
             descriptor: resultDescriptor,
@@ -756,6 +770,7 @@ public enum ImagePipeline {
         }
         if diagnostics.hasLowContrast { notices.append("The frozen recipe produces low contrast on this target.") }
         return EnhancedImage(
+            source: source,
             image: image,
             analysis: replayAnalysis,
             descriptor: descriptor,
@@ -767,13 +782,25 @@ public enum ImagePipeline {
     }
 
     public static func encodedData(
+        for result: EnhancedImage,
+        format: ImageExportFormat,
+        jpegQuality: Double = 0.94
+    ) throws -> Data {
+        try encodedData(prepared: exportImage(result.image, format: format, opaque: !result.hasAlpha),
+                        format: format, jpegQuality: jpegQuality)
+    }
+
+    public static func encodedData(
         for image: CGImage,
         format: ImageExportFormat,
         jpegQuality: Double = 0.94
     ) throws -> Data {
-        try Task.checkCancellation()
-        let imageToEncode = try exportImage(image, format: format)
+        try encodedData(prepared: exportImage(image, format: format), format: format, jpegQuality: jpegQuality)
+    }
 
+    private static func encodedData(
+        prepared imageToEncode: CGImage, format: ImageExportFormat, jpegQuality: Double
+    ) throws -> Data {
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
             output,
@@ -793,10 +820,26 @@ public enum ImagePipeline {
         return output as Data
     }
 
-    /// The sink rejects bytes before they are retained or written. ImageIO's
-    /// generic finalize failure must not erase a caller's cap/cancellation error.
+    public static func encode(
+        _ result: EnhancedImage, format: ImageExportFormat, jpegQuality: Double = 0.94,
+        maximumBytes: Int, write: @escaping (UnsafeRawBufferPointer) throws -> Void
+    ) throws -> Int {
+        try encode(prepared: exportImage(result.image, format: format, opaque: !result.hasAlpha),
+                   format: format, jpegQuality: jpegQuality, maximumBytes: maximumBytes, write: write)
+    }
+
     public static func encode(
         _ image: CGImage, format: ImageExportFormat, jpegQuality: Double = 0.94,
+        maximumBytes: Int, write: @escaping (UnsafeRawBufferPointer) throws -> Void
+    ) throws -> Int {
+        try encode(prepared: exportImage(image, format: format), format: format,
+                   jpegQuality: jpegQuality, maximumBytes: maximumBytes, write: write)
+    }
+
+    /// The sink rejects bytes before they are retained or written. ImageIO's
+    /// generic finalize failure must not erase a caller's cap/cancellation error.
+    private static func encode(
+        prepared: CGImage, format: ImageExportFormat, jpegQuality: Double,
         maximumBytes: Int, write: @escaping (UnsafeRawBufferPointer) throws -> Void
     ) throws -> Int {
         let sink = BoundedImageSink(maximumBytes: maximumBytes, write: write)
@@ -809,17 +852,18 @@ public enum ImagePipeline {
               let destination = CGImageDestinationCreateWithDataConsumer(
                 consumer, format.uniformType.identifier as CFString, 1, nil
               ) else { throw ImagePipelineError.cannotEncodeImage }
-        let prepared = try exportImage(image, format: format)
         CGImageDestinationAddImage(destination, prepared,
                                    exportProperties(format: format, jpegQuality: jpegQuality) as CFDictionary)
         let finalized = CGImageDestinationFinalize(destination)
         if let error = sink.error { throw error }
         guard finalized else { throw ImagePipelineError.cannotEncodeImage }
+        try Task.checkCancellation()
         return sink.count
     }
 
-    private static func exportImage(_ image: CGImage, format: ImageExportFormat) throws -> CGImage {
-        if format != .jpeg { return image }
+    private static func exportImage(_ image: CGImage, format: ImageExportFormat, opaque: Bool = false) throws -> CGImage {
+        try Task.checkCancellation()
+        if format != .jpeg || opaque { return image }
         guard let flattened = opaqueImage(from: image) else { throw ImagePipelineError.cannotEncodeImage }
         return flattened
     }

@@ -252,6 +252,17 @@ enum BatchIO {
     }
     static func copy(_ source: URL, to output: Int32, limit: Int, stop: BatchStop,
                      afterChunk: (Int) throws -> Void = { _ in }) throws -> Int {
+        try withStableCopy(source, to: output, limit: limit, stop: stop, afterChunk: afterChunk) { count in
+            try sync(output)
+            return count
+        }
+    }
+
+    /// Keep the original open until the caller finishes using the private copy.
+    /// A writer that ignores file coordination must not replace a current result.
+    static func withStableCopy<T>(_ source: URL, to output: Int32, limit: Int, stop: BatchStop,
+                                  afterChunk: (Int) throws -> Void = { _ in },
+                                  consume: (Int) throws -> T) throws -> T {
         try stop.check()
         let input = open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard input >= 0 else { throw BatchFailure.item("The source is unavailable. Choose the complete original again.") }
@@ -260,8 +271,9 @@ enum BatchIO {
         guard fstat(input, &before) == 0, before.st_mode & S_IFMT == S_IFREG else {
             throw BatchFailure.item("Choose a complete regular image file, not a folder, link, or special file.")
         }
+        let sizeLimit = limit == 1_073_741_824 ? "1 GiB" : "\(limit / 1_048_576) MiB"
         guard before.st_size >= 0, before.st_size <= limit else {
-            throw BatchFailure.item("The image exceeds the \(limit / 1_048_576) MiB encoded-source limit.")
+            throw BatchFailure.item("The image exceeds the \(sizeLimit) encoded-source limit.")
         }
         var buffer = [UInt8](repeating: 0, count: 65_536); var total = 0
         while true {
@@ -270,23 +282,28 @@ enum BatchIO {
             if count < 0 && errno == EINTR { continue }
             guard count >= 0 else { throw BatchFailure.item("The complete source could not be read. Select it again.") }
             if count == 0 { break }
-            guard count <= limit - total else { throw BatchFailure.item("The image exceeds the \(limit / 1_048_576) MiB encoded-source limit.") }
+            guard count <= limit - total else { throw BatchFailure.item("The image exceeds the \(sizeLimit) encoded-source limit.") }
             try stop.check()
             try buffer.withUnsafeBytes { try write(UnsafeRawBufferPointer(rebasing: $0[..<count]), to: output) }
             total += count; try afterChunk(total)
         }
-        var after = stat(); var path = stat()
-        guard fstat(input, &after) == 0, lstat(source.path, &path) == 0,
-              same(before, after), same(before, path), path.st_mode & S_IFMT == S_IFREG,
-              total == before.st_size, before.st_size == after.st_size,
-              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
-              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
-              before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
-              before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec else {
-            throw BatchFailure.item("The source changed while being acquired. Select it again.")
+        func verifySource() throws {
+            var after = stat(); var path = stat()
+            guard fstat(input, &after) == 0, lstat(source.path, &path) == 0,
+                  same(before, after), same(before, path), path.st_mode & S_IFMT == S_IFREG,
+                  total == before.st_size, before.st_size == after.st_size,
+                  before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+                  before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+                  before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
+                  before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec else {
+                throw BatchFailure.item("The source changed while being acquired. Select it again.")
+            }
         }
-        try stop.check(); try sync(output)
-        return total
+        try verifySource()
+        try stop.check()
+        let result = try consume(total)
+        try verifySource()
+        return result
     }
     static func capacity(_ url: URL, pending: Int, stop: BatchStop? = nil) throws {
         let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])

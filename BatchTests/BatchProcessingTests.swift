@@ -1,6 +1,7 @@
 import CoreGraphics
 import Darwin
 import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import KLTCore
 #if os(iOS)
@@ -33,10 +34,10 @@ final class BatchProcessingTests: XCTestCase {
                             provider: CGDataProvider(data: data as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
         return try ImagePipeline.decode(ImagePipeline.encodedData(for: image, format: .png))
     }
-    private func request(parent: URL, entries: [BatchInputEntry] = [], records: Bool = true) throws -> BatchRunRequest {
+    private func request(parent: URL, entries: [BatchInputEntry] = [], records: Bool = true, format: ImageExportFormat = .png) throws -> BatchRunRequest {
         let id = UUID()
         return BatchRunRequest(id: id, entries: entries, execution: .calculated(.init(.baseline)), methodName: "RGB",
-                               modeName: "Calculate each image", format: .png, includesRecord: records,
+                               modeName: "Calculate each image", format: format, includesRecord: records,
                                destination: try BatchFolderGrant(parent), folderName: BatchNames.folder(owner: id), limits: .current)
     }
 
@@ -48,14 +49,55 @@ final class BatchProcessingTests: XCTestCase {
             XCTAssertEqual(count, streamed.count)
             XCTAssertEqual(streamed, try ImagePipeline.encodedData(for: image, format: format))
         }
-        var retained = 0
-        XCTAssertThrowsError(try ImagePipeline.encode(image, format: .png, maximumBytes: 2) { retained += $0.count }) {
-            guard case BoundedImageEncodingError.byteLimit(2) = $0 else { return XCTFail("Lost cap error: \($0)") }
+        let result = try ImagePipeline.enhance(source())
+        for format in [ImageExportFormat.png, .jpeg] {
+            var retained = 0
+            XCTAssertThrowsError(try ImagePipeline.encode(result, format: format, maximumBytes: 2) { retained += $0.count }) {
+                guard case BoundedImageEncodingError.byteLimit(2) = $0 else { return XCTFail("Lost cap error: \($0)") }
+            }
+            XCTAssertLessThanOrEqual(retained, 2)
+            XCTAssertThrowsError(try ImagePipeline.encode(result, format: format, maximumBytes: 1_048_576) { _ in throw CancellationError() }) {
+                XCTAssertTrue($0 is CancellationError)
+            }
         }
-        XCTAssertLessThanOrEqual(retained, 2)
-        XCTAssertThrowsError(try ImagePipeline.encode(image, format: .png, maximumBytes: 1_048_576) { _ in throw CancellationError() }) {
-            XCTAssertTrue($0 is CancellationError)
+    }
+
+    func testSingleAndBatchExportsRemoveGPSAndPreserveOrientedPixels() async throws {
+        let base = try directory()
+        let input = base.appendingPathComponent("source.jpg")
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(input as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        let gps: [CFString: Any] = [kCGImagePropertyGPSLatitude: 1.25, kCGImagePropertyGPSLatitudeRef: "N",
+                                    kCGImagePropertyGPSLongitude: 2.5, kCGImagePropertyGPSLongitudeRef: "E"]
+        let properties: [CFString: Any] = [kCGImagePropertyGPSDictionary: gps, kCGImagePropertyOrientation: 6]
+        CGImageDestinationAddImage(destination, try source().originalImage, properties as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        func metadata(_ bytes: Data) throws -> [CFString: Any] {
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(bytes as CFData, nil))
+            return try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
         }
+        let original = try Data(contentsOf: input)
+        XCTAssertNotNil(try metadata(original)[kCGImagePropertyGPSDictionary])
+        let enhanced = try ImagePipeline.enhance(ImagePipeline.decode(original))
+        let storage = try BatchStorage(base: base.appendingPathComponent("private"))
+        let entry = BatchInputEntry(name: input.lastPathComponent, source: BatchFileSource(url: input))
+        for format in ImageExportFormat.allCases {
+            let single = try ImagePipeline.encodedData(for: enhanced, format: format)
+            let request = try request(parent: base, entries: [entry], records: false, format: format)
+            let batch = await BatchRunner.run(request, storage: storage, stop: BatchStop(), phase: { _, _ in }, settled: { _ in })
+            XCTAssertEqual(batch.outcomes.first?.status, .saved)
+            let folder = try XCTUnwrap(batch.folder)
+            let onDisk = try Data(contentsOf: folder.appendingPathComponent(XCTUnwrap(batch.outcomes.first?.imageName)))
+            XCTAssertEqual(single, onDisk)
+            for encoded in [single, onDisk] {
+                let info = try metadata(encoded)
+                XCTAssertNil(info[kCGImagePropertyGPSDictionary])
+                XCTAssertEqual(info[kCGImagePropertyOrientation] as? Int ?? 1, 1)
+                let decoded = try ImagePipeline.decode(encoded)
+                XCTAssertEqual(decoded.width, 9)
+                XCTAssertEqual(decoded.height, 13)
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: input), original)
     }
 
     func testStableStagingRejectsOverflowChangesAndLinksAndReleasesQuota() throws {

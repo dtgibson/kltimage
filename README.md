@@ -8,10 +8,10 @@ Open a photo, compare the enhanced image with the original using the slider, and
 
 ## Download
 
-- [Download for Mac](https://github.com/dtgibson/kltimage/releases/download/v1.4.1/KLT-Image-1.4.1-build-11.zip). Version 1.4.1 build 11 supports Apple silicon and Intel Macs running macOS 14 or later.
+- [Download for Mac](https://github.com/dtgibson/kltimage/releases/download/v1.4.2/KLT-Image-1.4.2-build-12.zip). Version 1.4.2 build 12 supports Apple silicon and Intel Macs running macOS 14 or later.
 - [Download for iPhone or iPad](https://apps.apple.com/app/id6818412230). Requires iOS or iPadOS 18 or later.
 
-Mac download SHA-256: `8ff62c0f91a60836878db5a3d35c71f55ab493ca92349913cb0b4c52a31fe90a`
+Mac download SHA-256: `a238ad6945de54ff709ac2d614f8cbd7880fb402b98541f8bcea7929c19532ea`
 
 ## What it does
 
@@ -71,9 +71,9 @@ The numerical and image-processing code lives in `KLTCore`; native app code live
 
 ## Release information
 
-The Mac download is signed with Developer ID and notarized by Apple. Release notes include verification results for that build. [Mac release notes](https://github.com/dtgibson/kltimage/releases/tag/v1.4.1)
+The Mac download is signed with Developer ID and notarized by Apple. Release notes include verification results for that build. [Mac release notes](https://github.com/dtgibson/kltimage/releases/tag/v1.4.2)
 
-For iPhone and iPad, download the source archive that matches your installed version. Each archive includes build instructions and the notice for the official App Store distribution. [iOS 1.1.2 build 8 source](https://github.com/dtgibson/kltimage/releases/tag/ios-1.1.2-build-8) · [iOS 1.1.1 build 7 source](https://github.com/dtgibson/kltimage/releases/tag/ios-1.1.1-build-7)
+For iPhone and iPad, download the source archive that matches your installed version. Each archive includes build instructions and the notice for the official App Store distribution. [iOS 1.1.3 build 9 source](https://github.com/dtgibson/kltimage/releases/tag/ios-1.1.3-build-9) · [iOS 1.1.2 build 8 source](https://github.com/dtgibson/kltimage/releases/tag/ios-1.1.2-build-8) · [iOS 1.1.1 build 7 source](https://github.com/dtgibson/kltimage/releases/tag/ios-1.1.1-build-7)
 
 ## License
 
